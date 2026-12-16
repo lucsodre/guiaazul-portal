@@ -235,7 +235,7 @@ export default function PluggySync() {
               </button>
             </div>
             <p style={{ fontSize: 11, color: 'var(--color-text-muted)', margin: '4px 0 0' }}>
-              Apenas transações nesta data ou após serão importadas. Defina o dia seguinte ao seu último lançamento manual.
+              Avança automaticamente para a data de cada sincronização. Reduza para reimportar um período anterior — transações já importadas são ignoradas.
             </p>
           </div>
 

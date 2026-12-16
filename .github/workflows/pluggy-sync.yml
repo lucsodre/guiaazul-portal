@@ -1,10 +1,12 @@
 name: Pluggy Daily Sync
 
+# O agendamento principal roda no Supabase (pg_cron, 2x/dia — ver
+# supabase/migrations/003_pluggy_cron.sql). Este workflow fica apenas
+# como gatilho manual de emergência: o GitHub desabilita workflows
+# agendados após 60 dias sem atividade no repositório, o que já
+# derrubou o sync automático entre 28/11/2026 e 16/12/2026.
 on:
-  schedule:
-    # Executa às 06:00 UTC = 03:00 BRT todos os dias
-    - cron: '0 6 * * *'
-  # Permite trigger manual pelo painel do GitHub Actions
+  # Allows manual trigger from the GitHub Actions panel only
   workflow_dispatch:
 
 jobs:
