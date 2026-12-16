@@ -137,15 +137,17 @@ async function listAccounts(apiKey: string, itemId: string): Promise<PluggyAccou
   return (results ?? []) as PluggyAccount[]
 }
 
-async function fetchTransactions(apiKey: string, accountId: string, fromDate?: string | null): Promise<PluggyTx[]> {
+async function fetchTransactions(apiKey: string, accountId: string, createdAtFrom?: string | null): Promise<PluggyTx[]> {
   const all: PluggyTx[] = []
   let cursor: string | null = null
 
   do {
     const url = new URL(`${PLUGGY_API}/v2/transactions`)
     url.searchParams.set('accountId', accountId)
-    // Filtro de período no próprio Pluggy: evita baixar o histórico inteiro a cada execução
-    if (fromDate) url.searchParams.set('from', fromDate)
+    // /v2 aceita apenas createdAtFrom (data de criação no Pluggy), não 'from'/'dateFrom'.
+    // É o filtro correto para incremental: pega o que é novo mesmo quando a
+    // transação chega com data no passado (fatura paga dias depois, etc).
+    if (createdAtFrom) url.searchParams.set('createdAtFrom', createdAtFrom)
     if (cursor) url.searchParams.set('cursor', cursor)
 
     const res = await fetch(url.toString(), { headers: { 'X-API-KEY': apiKey } })
@@ -169,6 +171,12 @@ function json(body: unknown, status = 200) {
 // 'en-CA' formata como YYYY-MM-DD, que é o formato aceito pelo Postgres date.
 function todayInSaoPaulo(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date())
+}
+
+// createdAtFrom é um timestamp ISO; usamos 00:00 de Brasília (-03:00) para
+// incluir o dia inteiro da data de corte.
+function toCreatedAtFrom(dateStr: string): string {
+  return `${dateStr}T00:00:00-03:00`
 }
 
 // ---------- handler principal ----------
@@ -279,14 +287,18 @@ Deno.serve(async (req) => {
 
           processedAccounts++
 
-          const allTxs = await fetchTransactions(apiKey, pluggyAcc.id, profile.pluggy_sync_from_date)
-
-          // Filtro defensivo no servidor: se o Pluggy ignorar o parâmetro `from`,
-          // ainda garantimos que nada anterior à data de corte seja importado.
           const fromDate = profile.pluggy_sync_from_date // 'YYYY-MM-DD' ou null
-          const txs = fromDate
-            ? allTxs.filter(tx => tx.date.split('T')[0] >= fromDate)
-            : allTxs
+          const allTxs = await fetchTransactions(
+            apiKey,
+            pluggyAcc.id,
+            fromDate ? toCreatedAtFrom(fromDate) : null,
+          )
+
+          // Sem filtro por data da transação: o createdAtFrom já limita o que é
+          // baixado, e uma transação criada hoje pode ter data retroativa
+          // (fatura paga depois, lançamento com atraso). Duplicatas são
+          // descartadas pelo índice único em pluggy_external_id.
+          const txs = allTxs
 
           for (const tx of txs) {
             const amount = tx.type === 'DEBIT' ? -Math.abs(tx.amount) : Math.abs(tx.amount)
