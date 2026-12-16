@@ -137,13 +137,15 @@ async function listAccounts(apiKey: string, itemId: string): Promise<PluggyAccou
   return (results ?? []) as PluggyAccount[]
 }
 
-async function fetchTransactions(apiKey: string, accountId: string): Promise<PluggyTx[]> {
+async function fetchTransactions(apiKey: string, accountId: string, fromDate?: string | null): Promise<PluggyTx[]> {
   const all: PluggyTx[] = []
   let cursor: string | null = null
 
   do {
     const url = new URL(`${PLUGGY_API}/v2/transactions`)
     url.searchParams.set('accountId', accountId)
+    // Filtro de período no próprio Pluggy: evita baixar o histórico inteiro a cada execução
+    if (fromDate) url.searchParams.set('from', fromDate)
     if (cursor) url.searchParams.set('cursor', cursor)
 
     const res = await fetch(url.toString(), { headers: { 'X-API-KEY': apiKey } })
@@ -161,6 +163,12 @@ function json(body: unknown, status = 200) {
     status,
     headers: { ...CORS, 'Content-Type': 'application/json' },
   })
+}
+
+// Data de hoje no fuso do Brasil (o runtime roda em UTC).
+// 'en-CA' formata como YYYY-MM-DD, que é o formato aceito pelo Postgres date.
+function todayInSaoPaulo(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date())
 }
 
 // ---------- handler principal ----------
@@ -222,6 +230,7 @@ Deno.serve(async (req) => {
         .select('id, pluggy_item_id, pluggy_last_sync, pluggy_sync_from_date')
         .eq('pluggy_enabled', true)
         .not('pluggy_item_id', 'is', null)
+        .not('pluggy_sync_from_date', 'is', null)
       queue = (data ?? []) as ProfileRow[]
     } else {
       // Modo manual: verifica que o usuário tem acesso
@@ -256,6 +265,7 @@ Deno.serve(async (req) => {
 
         let synced = 0
         let skipped = 0
+        let processedAccounts = 0
 
         for (const pluggyAcc of pluggyAccounts) {
           // Tenta mapear; usa conta principal como fallback
@@ -267,9 +277,12 @@ Deno.serve(async (req) => {
             continue
           }
 
-          const allTxs = await fetchTransactions(apiKey, pluggyAcc.id)
+          processedAccounts++
 
-          // Filtra apenas transações a partir da data configurada
+          const allTxs = await fetchTransactions(apiKey, pluggyAcc.id, profile.pluggy_sync_from_date)
+
+          // Filtro defensivo no servidor: se o Pluggy ignorar o parâmetro `from`,
+          // ainda garantimos que nada anterior à data de corte seja importado.
           const fromDate = profile.pluggy_sync_from_date // 'YYYY-MM-DD' ou null
           const txs = fromDate
             ? allTxs.filter(tx => tx.date.split('T')[0] >= fromDate)
@@ -306,9 +319,17 @@ Deno.serve(async (req) => {
           }
         }
 
+        // Avança a data de corte para hoje apenas quando nada falhou.
+        // Como o corte passa a ser hoje, a próxima execução relê o dia corrente
+        // (sobreposição de 1 dia) — o índice único em pluggy_external_id impede
+        // duplicatas. Se houve falha em alguma transação, o corte fica onde
+        // estava para que a próxima execução tente novamente.
+        const updates: Record<string, unknown> = { pluggy_last_sync: new Date().toISOString() }
+        if (skipped === 0 && processedAccounts > 0) updates.pluggy_sync_from_date = todayInSaoPaulo()
+
         await supabase
           .from('profiles')
-          .update({ pluggy_last_sync: new Date().toISOString() })
+          .update(updates)
           .eq('id', profile.id)
 
         results.push({ user_id: profile.id, synced, skipped })
