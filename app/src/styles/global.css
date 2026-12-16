@@ -267,6 +267,7 @@ a:hover {
 
 /* ---------- Page Layout ---------- */
 .page-container {
+  width: 100%;
   padding: var(--page-padding);
   max-width: var(--content-max-width);
   margin: 0 auto;
