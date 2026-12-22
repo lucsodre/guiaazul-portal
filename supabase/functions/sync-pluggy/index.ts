@@ -1,6 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 
 const PLUGGY_API = 'https://api.pluggy.ai'
+const UPSERT_BATCH = 500
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -139,23 +140,34 @@ async function listAccounts(apiKey: string, itemId: string): Promise<PluggyAccou
 
 async function fetchTransactions(apiKey: string, accountId: string, createdAtFrom?: string | null): Promise<PluggyTx[]> {
   const all: PluggyTx[] = []
-  let cursor: string | null = null
+  let next: string | null = null
+  let pages = 0
 
   do {
-    const url = new URL(`${PLUGGY_API}/v2/transactions`)
-    url.searchParams.set('accountId', accountId)
-    // /v2 aceita apenas createdAtFrom (data de criação no Pluggy), não 'from'/'dateFrom'.
-    // É o filtro correto para incremental: pega o que é novo mesmo quando a
-    // transação chega com data no passado (fatura paga dias depois, etc).
-    if (createdAtFrom) url.searchParams.set('createdAtFrom', createdAtFrom)
-    if (cursor) url.searchParams.set('cursor', cursor)
+    let url: string
 
-    const res = await fetch(url.toString(), { headers: { 'X-API-KEY': apiKey } })
+    if (!next) {
+      const u = new URL(`${PLUGGY_API}/v2/transactions`)
+      u.searchParams.set('accountId', accountId)
+      // /v2 aceita apenas createdAtFrom (data de criação no Pluggy), não 'from'/'dateFrom'.
+      // É o filtro correto para incremental: pega o que é novo mesmo quando a
+      // transação chega com data no passado (fatura paga dias depois, etc).
+      if (createdAtFrom) u.searchParams.set('createdAtFrom', createdAtFrom)
+      url = u.toString()
+    } else {
+      // `next` já vem com accountId, createdAtFrom e after embutidos — a doc
+      // pede para anexar exatamente como recebido, sem montar o cursor.
+      url = `${PLUGGY_API}/v2/transactions${next}`
+    }
+
+    const res = await fetch(url, { headers: { 'X-API-KEY': apiKey } })
     if (!res.ok) throw new Error(`Pluggy v2/transactions (${res.status}): ${await res.text()}`)
     const data = await res.json()
     all.push(...(data.results ?? []))
-    cursor = data.cursor ?? null
-  } while (cursor)
+    next = data.next ?? null
+
+    if (++pages > 200) throw new Error('Pluggy v2/transactions: mais de 200 páginas, abortando')
+  } while (next)
 
   return all
 }
@@ -298,35 +310,34 @@ Deno.serve(async (req) => {
           // baixado, e uma transação criada hoje pode ter data retroativa
           // (fatura paga depois, lançamento com atraso). Duplicatas são
           // descartadas pelo índice único em pluggy_external_id.
-          const txs = allTxs
+          const rows = allTxs.map(tx => ({
+            user_id:             profile.id,
+            pluggy_external_id:  tx.id,
+            description:         tx.description || tx.descriptionRaw || 'Transação importada',
+            amount:              tx.type === 'DEBIT' ? -Math.abs(tx.amount) : Math.abs(tx.amount),
+            type:                tx.type === 'DEBIT' ? 'expense' : 'income',
+            transaction_date:    tx.date.split('T')[0],
+            account_id:          bankAcc.id,
+            is_consolidated:     true,
+            is_recurring:        false,
+            category_id:         mapPluggyCategory(tx.category),
+          }))
 
-          for (const tx of txs) {
-            const amount = tx.type === 'DEBIT' ? -Math.abs(tx.amount) : Math.abs(tx.amount)
+          // Upsert em lotes: um POST por transação estourava o tempo da function
+          // num backfill (o /v2 devolve até 500 por página, várias páginas).
+          for (let i = 0; i < rows.length; i += UPSERT_BATCH) {
+            const chunk = rows.slice(i, i + UPSERT_BATCH)
 
-            const { error } = await supabase.from('transactions').upsert(
-              {
-                user_id:             profile.id,
-                pluggy_external_id:  tx.id,
-                description:         tx.description || tx.descriptionRaw || 'Transação importada',
-                amount,
-                type:                tx.type === 'DEBIT' ? 'expense' : 'income',
-                transaction_date:    tx.date.split('T')[0],
-                account_id:          bankAcc.id,
-                is_consolidated:     true,
-                is_recurring:        false,
-                category_id:         mapPluggyCategory(tx.category),
-              },
-              {
-                onConflict:      'pluggy_external_id',
-                ignoreDuplicates: true,
-              },
-            )
+            const { error } = await supabase.from('transactions').upsert(chunk, {
+              onConflict:       'pluggy_external_id',
+              ignoreDuplicates: true,
+            })
 
             if (error) {
-              console.error(`tx=${tx.id}:`, error.message)
-              skipped++
+              console.error(`upsert lote ${i / UPSERT_BATCH + 1}:`, error.message)
+              skipped += chunk.length
             } else {
-              synced++
+              synced += chunk.length
             }
           }
         }
