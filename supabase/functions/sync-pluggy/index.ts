@@ -1,6 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 
 const PLUGGY_API = 'https://api.pluggy.ai'
+const UPSERT_BATCH = 500
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -137,21 +138,36 @@ async function listAccounts(apiKey: string, itemId: string): Promise<PluggyAccou
   return (results ?? []) as PluggyAccount[]
 }
 
-async function fetchTransactions(apiKey: string, accountId: string): Promise<PluggyTx[]> {
+async function fetchTransactions(apiKey: string, accountId: string, createdAtFrom?: string | null): Promise<PluggyTx[]> {
   const all: PluggyTx[] = []
-  let cursor: string | null = null
+  let next: string | null = null
+  let pages = 0
 
   do {
-    const url = new URL(`${PLUGGY_API}/v2/transactions`)
-    url.searchParams.set('accountId', accountId)
-    if (cursor) url.searchParams.set('cursor', cursor)
+    let url: string
 
-    const res = await fetch(url.toString(), { headers: { 'X-API-KEY': apiKey } })
+    if (!next) {
+      const u = new URL(`${PLUGGY_API}/v2/transactions`)
+      u.searchParams.set('accountId', accountId)
+      // /v2 aceita apenas createdAtFrom (data de criação no Pluggy), não 'from'/'dateFrom'.
+      // É o filtro correto para incremental: pega o que é novo mesmo quando a
+      // transação chega com data no passado (fatura paga dias depois, etc).
+      if (createdAtFrom) u.searchParams.set('createdAtFrom', createdAtFrom)
+      url = u.toString()
+    } else {
+      // `next` já vem com accountId, createdAtFrom e after embutidos — a doc
+      // pede para anexar exatamente como recebido, sem montar o cursor.
+      url = `${PLUGGY_API}/v2/transactions${next}`
+    }
+
+    const res = await fetch(url, { headers: { 'X-API-KEY': apiKey } })
     if (!res.ok) throw new Error(`Pluggy v2/transactions (${res.status}): ${await res.text()}`)
     const data = await res.json()
     all.push(...(data.results ?? []))
-    cursor = data.cursor ?? null
-  } while (cursor)
+    next = data.next ?? null
+
+    if (++pages > 200) throw new Error('Pluggy v2/transactions: mais de 200 páginas, abortando')
+  } while (next)
 
   return all
 }
@@ -161,6 +177,18 @@ function json(body: unknown, status = 200) {
     status,
     headers: { ...CORS, 'Content-Type': 'application/json' },
   })
+}
+
+// Data de hoje no fuso do Brasil (o runtime roda em UTC).
+// 'en-CA' formata como YYYY-MM-DD, que é o formato aceito pelo Postgres date.
+function todayInSaoPaulo(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date())
+}
+
+// createdAtFrom é um timestamp ISO; usamos 00:00 de Brasília (-03:00) para
+// incluir o dia inteiro da data de corte.
+function toCreatedAtFrom(dateStr: string): string {
+  return `${dateStr}T00:00:00-03:00`
 }
 
 // ---------- handler principal ----------
@@ -222,6 +250,7 @@ Deno.serve(async (req) => {
         .select('id, pluggy_item_id, pluggy_last_sync, pluggy_sync_from_date')
         .eq('pluggy_enabled', true)
         .not('pluggy_item_id', 'is', null)
+        .not('pluggy_sync_from_date', 'is', null)
       queue = (data ?? []) as ProfileRow[]
     } else {
       // Modo manual: verifica que o usuário tem acesso
@@ -256,6 +285,7 @@ Deno.serve(async (req) => {
 
         let synced = 0
         let skipped = 0
+        let processedAccounts = 0
 
         for (const pluggyAcc of pluggyAccounts) {
           // Tenta mapear; usa conta principal como fallback
@@ -267,48 +297,62 @@ Deno.serve(async (req) => {
             continue
           }
 
-          const allTxs = await fetchTransactions(apiKey, pluggyAcc.id)
+          processedAccounts++
 
-          // Filtra apenas transações a partir da data configurada
           const fromDate = profile.pluggy_sync_from_date // 'YYYY-MM-DD' ou null
-          const txs = fromDate
-            ? allTxs.filter(tx => tx.date.split('T')[0] >= fromDate)
-            : allTxs
+          const allTxs = await fetchTransactions(
+            apiKey,
+            pluggyAcc.id,
+            fromDate ? toCreatedAtFrom(fromDate) : null,
+          )
 
-          for (const tx of txs) {
-            const amount = tx.type === 'DEBIT' ? -Math.abs(tx.amount) : Math.abs(tx.amount)
+          // Sem filtro por data da transação: o createdAtFrom já limita o que é
+          // baixado, e uma transação criada hoje pode ter data retroativa
+          // (fatura paga depois, lançamento com atraso). Duplicatas são
+          // descartadas pelo índice único em pluggy_external_id.
+          const rows = allTxs.map(tx => ({
+            user_id:             profile.id,
+            pluggy_external_id:  tx.id,
+            description:         tx.description || tx.descriptionRaw || 'Transação importada',
+            amount:              tx.type === 'DEBIT' ? -Math.abs(tx.amount) : Math.abs(tx.amount),
+            type:                tx.type === 'DEBIT' ? 'expense' : 'income',
+            transaction_date:    tx.date.split('T')[0],
+            account_id:          bankAcc.id,
+            is_consolidated:     true,
+            is_recurring:        false,
+            category_id:         mapPluggyCategory(tx.category),
+          }))
 
-            const { error } = await supabase.from('transactions').upsert(
-              {
-                user_id:             profile.id,
-                pluggy_external_id:  tx.id,
-                description:         tx.description || tx.descriptionRaw || 'Transação importada',
-                amount,
-                type:                tx.type === 'DEBIT' ? 'expense' : 'income',
-                transaction_date:    tx.date.split('T')[0],
-                account_id:          bankAcc.id,
-                is_consolidated:     true,
-                is_recurring:        false,
-                category_id:         mapPluggyCategory(tx.category),
-              },
-              {
-                onConflict:      'pluggy_external_id',
-                ignoreDuplicates: true,
-              },
-            )
+          // Upsert em lotes: um POST por transação estourava o tempo da function
+          // num backfill (o /v2 devolve até 500 por página, várias páginas).
+          for (let i = 0; i < rows.length; i += UPSERT_BATCH) {
+            const chunk = rows.slice(i, i + UPSERT_BATCH)
+
+            const { error } = await supabase.from('transactions').upsert(chunk, {
+              onConflict:       'pluggy_external_id',
+              ignoreDuplicates: true,
+            })
 
             if (error) {
-              console.error(`tx=${tx.id}:`, error.message)
-              skipped++
+              console.error(`upsert lote ${i / UPSERT_BATCH + 1}:`, error.message)
+              skipped += chunk.length
             } else {
-              synced++
+              synced += chunk.length
             }
           }
         }
 
+        // Avança a data de corte para hoje apenas quando nada falhou.
+        // Como o corte passa a ser hoje, a próxima execução relê o dia corrente
+        // (sobreposição de 1 dia) — o índice único em pluggy_external_id impede
+        // duplicatas. Se houve falha em alguma transação, o corte fica onde
+        // estava para que a próxima execução tente novamente.
+        const updates: Record<string, unknown> = { pluggy_last_sync: new Date().toISOString() }
+        if (skipped === 0 && processedAccounts > 0) updates.pluggy_sync_from_date = todayInSaoPaulo()
+
         await supabase
           .from('profiles')
-          .update({ pluggy_last_sync: new Date().toISOString() })
+          .update(updates)
           .eq('id', profile.id)
 
         results.push({ user_id: profile.id, synced, skipped })
