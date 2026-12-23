@@ -6,7 +6,10 @@ import { Transaction } from '../types/transaction'
 export interface DashboardData {
   primaryAccount: BankAccount | null
   accounts: BankAccount[]
+  cashAccounts: BankAccount[]
+  cardAccounts: BankAccount[]
   totalBalance: number
+  cardsTotal: number
   upcomingTransactions: Transaction[]
   recentTransactions: Transaction[]
   budgetUsage: {
@@ -31,7 +34,14 @@ export async function getDashboardData(
   const allAccounts = await getUserBankAccounts(userId)
   const accountList = allAccounts.filter(a => a.is_active)
   const primaryAccount = accountList.find(a => a.is_primary) || null
-  const totalBalance = accountList.reduce((s, a) => s + a.current_balance, 0)
+
+  // Cartão de crédito é dívida, não caixa: fica fora do "Saldo Total" e é
+  // apresentado separadamente, senão o saldo nunca bate com o extrato.
+  const cashAccounts = accountList.filter(a => a.type !== 'credit')
+  const cardAccounts = accountList.filter(a => a.type === 'credit')
+
+  const totalBalance = cashAccounts.reduce((s, a) => s + a.current_balance, 0)
+  const cardsTotal = Math.abs(cardAccounts.reduce((s, a) => s + a.current_balance, 0))
 
   const now = new Date()
   const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1)
@@ -84,7 +94,8 @@ export async function getDashboardData(
   const isOverBudget = spent > budget && hasIncome
 
   return {
-    primaryAccount, accounts: accountList, totalBalance,
+    primaryAccount, accounts: accountList, cashAccounts, cardAccounts,
+    totalBalance, cardsTotal,
     upcomingTransactions: (upcomingTransactions || []) as Transaction[],
     recentTransactions: (recentTxData || []) as Transaction[],
     budgetUsage: {
