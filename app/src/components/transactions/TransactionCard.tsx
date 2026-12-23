@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Pencil, Trash2, Check, X, RotateCcw } from 'lucide-react'
+import { Pencil, Trash2, Check, X, RotateCcw, StickyNote } from 'lucide-react'
 import { Transaction } from '../../types/transaction'
 import { formatBRL } from '../../utils/currency'
 import { formatDateHeader } from '../../utils/date'
@@ -75,6 +75,11 @@ export default function TransactionCard({
             )}
             {isPending && (
               <span className="badge badge-warning badge-sm" style={{ flexShrink: 0 }}>pendente</span>
+            )}
+            {tx.notes && (
+              <span title={tx.notes} style={{ display: 'flex', flexShrink: 0 }}>
+                <StickyNote size={12} style={{ color: 'var(--color-text-subtle)' }} />
+              </span>
             )}
           </div>
           <span className="tx-card-amount" style={{ color: amountColor, flexShrink: 0 }}>

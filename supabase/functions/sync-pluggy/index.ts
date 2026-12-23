@@ -117,6 +117,60 @@ interface PluggyAccount {
   type: string
 }
 
+// Lançamento manual candidato a ser unido à transação importada.
+interface ManualCandidate {
+  id: string
+  transaction_date: string
+  amount: number
+  type: string
+  notes: string | null
+  category_id: string | null
+}
+
+type ManualCandidateWithUse = ManualCandidate & { used: boolean }
+
+interface MergeTarget {
+  id: string
+  notes: string | null
+  category_id: string | null
+  pluggy_external_id: string
+  date: string
+  mappedCategory: string | null
+}
+
+function dateBR(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-')
+  return `${d}/${m}/${y}`
+}
+
+function calendarDiffDays(a: string, b: string): number {
+  const da = Date.parse(`${a}T00:00:00Z`)
+  const db = Date.parse(`${b}T00:00:00Z`)
+  return Math.abs(Math.round((da - db) / 86400000))
+}
+
+// Escolhe o manual mais próximo (mesmo dia ou ±1) com mesmo valor e tipo.
+function takeMatch(
+  candidates: ManualCandidateWithUse[],
+  amount: number,
+  type: string,
+  date: string,
+): ManualCandidateWithUse | null {
+  let best: ManualCandidateWithUse | null = null
+  let bestDiff = Number.POSITIVE_INFINITY
+
+  for (const c of candidates) {
+    if (c.used || c.type !== type) continue
+    if (Math.abs(Number(c.amount) - amount) > 0.005) continue
+    const diff = calendarDiffDays(c.transaction_date, date)
+    if (diff > 1 || diff >= bestDiff) continue
+    best = c
+    bestDiff = diff
+  }
+
+  return best
+}
+
 // ---------- helpers Pluggy ----------
 async function pluggyAuth(clientId: string, clientSecret: string): Promise<string> {
   const res = await fetch(`${PLUGGY_API}/auth`, {
@@ -266,7 +320,7 @@ Deno.serve(async (req) => {
       queue = [profile as ProfileRow]
     }
 
-    const results: { user_id: string; synced: number; skipped: number; error?: string }[] = []
+    const results: { user_id: string; synced: number; skipped: number; merged?: number; error?: string }[] = []
 
     for (const profile of queue) {
       try {
@@ -285,6 +339,7 @@ Deno.serve(async (req) => {
 
         let synced = 0
         let skipped = 0
+        let merged = 0
         let processedAccounts = 0
 
         for (const pluggyAcc of pluggyAccounts) {
@@ -310,18 +365,57 @@ Deno.serve(async (req) => {
           // baixado, e uma transação criada hoje pode ter data retroativa
           // (fatura paga depois, lançamento com atraso). Duplicatas são
           // descartadas pelo índice único em pluggy_external_id.
-          const rows = allTxs.map(tx => ({
-            user_id:             profile.id,
-            pluggy_external_id:  tx.id,
-            description:         tx.description || tx.descriptionRaw || 'Transação importada',
-            amount:              tx.type === 'DEBIT' ? -Math.abs(tx.amount) : Math.abs(tx.amount),
-            type:                tx.type === 'DEBIT' ? 'expense' : 'income',
-            transaction_date:    tx.date.split('T')[0],
-            account_id:          bankAcc.id,
-            is_consolidated:     true,
-            is_recurring:        false,
-            category_id:         mapPluggyCategory(tx.category),
-          }))
+          //
+          // Candidatos a união: lançamentos manuais, não consolidados e sem
+          // origem Pluggy, desta conta. São as parcelas/contas que o usuário
+          // já registrou antes do débito acontecer.
+          const { data: manualData } = await supabase
+            .from('transactions')
+            .select('id, transaction_date, amount, type, notes, category_id')
+            .eq('user_id', profile.id)
+            .eq('account_id', bankAcc.id)
+            .is('pluggy_external_id', null)
+            .eq('is_consolidated', false)
+            .in('type', ['income', 'expense'])
+
+          const candidates = ((manualData ?? []) as ManualCandidate[]).map(c => ({ ...c, used: false }))
+
+          const rows: Record<string, unknown>[] = []
+          const merges: MergeTarget[] = []
+
+          for (const tx of allTxs) {
+            const amount = tx.type === 'DEBIT' ? -Math.abs(tx.amount) : Math.abs(tx.amount)
+            const type   = tx.type === 'DEBIT' ? 'expense' : 'income'
+            const date   = tx.date.split('T')[0]
+
+            const match = takeMatch(candidates, amount, type, date)
+
+            if (match) {
+              match.used = true
+              merges.push({
+                id: match.id,
+                notes: match.notes,
+                category_id: match.category_id,
+                pluggy_external_id: tx.id,
+                date,
+                mappedCategory: mapPluggyCategory(tx.category),
+              })
+              continue
+            }
+
+            rows.push({
+              user_id:             profile.id,
+              pluggy_external_id:  tx.id,
+              description:         tx.description || tx.descriptionRaw || 'Transação importada',
+              amount,
+              type,
+              transaction_date:    date,
+              account_id:          bankAcc.id,
+              is_consolidated:     true,
+              is_recurring:        false,
+              category_id:         mapPluggyCategory(tx.category),
+            })
+          }
 
           // Upsert em lotes: um POST por transação estourava o tempo da function
           // num backfill (o /v2 devolve até 500 por página, várias páginas).
@@ -340,6 +434,32 @@ Deno.serve(async (req) => {
               synced += chunk.length
             }
           }
+
+          // União: a transação manual sobrevive (mantém descrição e categoria),
+          // recebe o id do Pluggy para não duplicar em novos syncs, passa a
+          // consolidada e registra o ocorrido em notes.
+          for (const m of merges) {
+            const stamp = `Unida à transação automática do Open Finance (Pluggy) de ${dateBR(m.date)}.`
+            const notes = m.notes ? `${m.notes}\n${stamp}` : stamp
+
+            const { error } = await supabase
+              .from('transactions')
+              .update({
+                pluggy_external_id: m.pluggy_external_id,
+                is_consolidated:    true,
+                category_id:        m.category_id ?? m.mappedCategory,
+                notes,
+                updated_at:         new Date().toISOString(),
+              })
+              .eq('id', m.id)
+
+            if (error) {
+              console.error(`merge tx=${m.id}:`, error.message)
+              skipped++
+            } else {
+              merged++
+            }
+          }
         }
 
         // Avança a data de corte para hoje apenas quando nada falhou.
@@ -355,7 +475,7 @@ Deno.serve(async (req) => {
           .update(updates)
           .eq('id', profile.id)
 
-        results.push({ user_id: profile.id, synced, skipped })
+        results.push({ user_id: profile.id, synced, skipped, merged })
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err)
         console.error(`sync error user=${profile.id}:`, msg)
