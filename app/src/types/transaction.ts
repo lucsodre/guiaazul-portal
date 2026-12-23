@@ -19,6 +19,7 @@ export interface Transaction {
   recurrence_end_date?: string
   parent_transaction_id?: string
   is_consolidated: boolean
+  notes?: string | null
   created_at: string
   updated_at: string
   category?: {
@@ -43,6 +44,7 @@ export interface TransactionFormData {
   type: TransactionType
   amount: string
   description: string
+  notes?: string
   date: Date
   account_id: string
   transfer_to_account_id?: string

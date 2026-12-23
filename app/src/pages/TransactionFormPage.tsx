@@ -24,6 +24,7 @@ function emptyForm(): TransactionFormData {
     type: 'expense',
     amount: '',
     description: '',
+    notes: '',
     date: new Date(),
     account_id: '',
     transfer_to_account_id: undefined,
@@ -69,6 +70,7 @@ export default function TransactionFormPage() {
           type: tx.type,
           amount: formatInputBR(Math.abs(tx.amount)),
           description: tx.description || '',
+          notes: tx.notes || '',
           date: new Date(tx.transaction_date + 'T12:00:00'),
           account_id: tx.account_id,
           transfer_to_account_id: tx.transfer_to_account_id,
@@ -193,6 +195,22 @@ export default function TransactionFormPage() {
                 value={form.description}
                 onChange={e => patch({ description: e.target.value })}
                 maxLength={200}
+              />
+            </div>
+          </div>
+
+          {/* Comentário */}
+          <div className="input-wrapper">
+            <label className="input-label">Comentário</label>
+            <div className="input-container">
+              <textarea
+                className="input-field"
+                placeholder="Anotações sobre esta transação (opcional)"
+                value={form.notes || ''}
+                onChange={e => patch({ notes: e.target.value })}
+                rows={3}
+                maxLength={1000}
+                style={{ resize: 'vertical', minHeight: 72 }}
               />
             </div>
           </div>

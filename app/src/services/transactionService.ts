@@ -106,6 +106,7 @@ export async function createTransaction(
       const motherPayload: Record<string, unknown> = {
         user_id: userId, type: data.type, amount: amountValue,
         description: data.description || null,
+        notes: data.notes?.trim() || null,
         transaction_date: generatedDates[0].toISOString().split('T')[0],
         account_id: data.account_id, category_id: data.category_id || null,
         is_recurring: true, recurrence_type: recurrenceType,
@@ -125,6 +126,7 @@ export async function createTransaction(
         const payload: Record<string, unknown> = {
           user_id: userId, type: data.type, amount: amountValue,
           description: data.description || null,
+          notes: data.notes?.trim() || null,
           transaction_date: date.toISOString().split('T')[0],
           account_id: data.account_id, category_id: data.category_id || null,
           is_recurring: true, recurrence_type: recurrenceType,
@@ -159,6 +161,7 @@ export async function createTransaction(
         description: (total > 1 && data.is_recurring)
           ? `${data.description} (${i}/${total})`
           : data.description || null,
+        notes: data.notes?.trim() || null,
         transaction_date: currentTransactionDate.toISOString().split('T')[0],
         account_id: data.account_id, category_id: data.category_id || null,
         is_recurring: data.is_recurring,
@@ -314,6 +317,7 @@ export async function updateTransaction(
     const updateData: Record<string, unknown> = {
       type: formData.type, amount: finalAmount,
       description: formData.description || null,
+      notes: formData.notes?.trim() || null,
       transaction_date: formData.date.toISOString().split('T')[0],
       account_id: formData.account_id,
       category_id: formData.type !== 'transfer' ? formData.category_id : null,
