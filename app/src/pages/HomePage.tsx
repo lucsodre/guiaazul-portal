@@ -97,7 +97,7 @@ export default function HomePage() {
         {loading ? <SkeletonCard lines={4} /> : data && (
           <div className="card card-lg" style={{ background: 'var(--color-primary)', color: '#fff', ...cardLgPad }}>
             <p style={{ fontSize: 12, fontWeight: 600, opacity: 0.7, marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.4px' }}>
-              Saldo Total
+              Saldo em contas
             </p>
             <p style={{ fontSize: isMobile ? 24 : 32, fontWeight: 800, letterSpacing: '-0.5px', marginBottom: 12 }}>
               {formatBRL(data.totalBalance)}
@@ -105,19 +105,25 @@ export default function HomePage() {
 
             {/* Account breakdown */}
             <div style={{ borderTop: '1px solid rgba(255,255,255,0.2)', paddingTop: 12 }}>
-              {(showAllAccounts ? data.accounts : data.accounts.slice(0, 2)).map(acc => (
+              {(showAllAccounts ? data.cashAccounts : data.cashAccounts.slice(0, 2)).map(acc => (
                 <div key={acc.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 }}>
                   <span style={{ fontSize: isMobile ? 12 : 13, opacity: 0.85, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{acc.name}</span>
                   <span style={{ fontSize: isMobile ? 12 : 13, fontWeight: 700, flexShrink: 0 }}>{formatBRLCompact(acc.current_balance)}</span>
                 </div>
               ))}
-              {data.accounts.length > 2 && (
+              {data.cashAccounts.length > 2 && (
                 <button
                   onClick={() => setShowAllAccounts(v => !v)}
                   style={{ fontSize: 12, opacity: 0.7, background: 'none', border: 'none', color: '#fff', cursor: 'pointer', marginTop: 4 }}
                 >
-                  {showAllAccounts ? 'Mostrar menos' : `+ ${data.accounts.length - 2} conta(s)`}
+                  {showAllAccounts ? 'Mostrar menos' : `+ ${data.cashAccounts.length - 2} conta(s)`}
                 </button>
+              )}
+              {data.cardsTotal > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 8, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.2)' }}>
+                  <span style={{ fontSize: isMobile ? 12 : 13, opacity: 0.85 }}>Faturas de cartão</span>
+                  <span style={{ fontSize: isMobile ? 12 : 13, fontWeight: 700, flexShrink: 0 }}>{formatBRLCompact(-data.cardsTotal)}</span>
+                </div>
               )}
             </div>
           </div>
