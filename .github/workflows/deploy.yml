@@ -42,6 +42,7 @@ jobs:
         run: |
           mkdir -p deploy/app
           cp index.html deploy/
+          cp 404.html deploy/ 2>/dev/null || true
           cp CNAME deploy/ 2>/dev/null || true
           cp robots.txt deploy/ 2>/dev/null || true
           cp favicon.ico deploy/ 2>/dev/null || true

@@ -9,7 +9,9 @@ export default function LoginPage() {
   const { signIn, signUp, requestPasswordReset } = useAuth()
   const navigate = useNavigate()
 
-  const [mode, setMode] = useState<Mode>('login')
+  const [mode, setMode] = useState<Mode>(() =>
+    new URLSearchParams(window.location.search).get('mode') === 'signup' ? 'signup' : 'login'
+  )
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
