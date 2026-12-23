@@ -31,7 +31,8 @@ function getTransactionImpact(tx: Transaction): number {
 
 function groupByDate(
   txs: Transaction[],
-  initialBalance: number
+  initialBalance: number,
+  balanceAccountIds: Set<string>
 ): { date: string; items: Transaction[]; balance: number }[] {
   const sorted = [...txs].sort((a, b) =>
     a.transaction_date.localeCompare(b.transaction_date)
@@ -44,7 +45,9 @@ function groupByDate(
   let running = initialBalance
   const result: { date: string; items: Transaction[]; balance: number }[] = []
   for (const [date, items] of map.entries()) {
-    items.forEach(tx => { running += getTransactionImpact(tx) })
+    // O saldo do dia segue as contas de caixa (cartão é dívida, não caixa),
+    // mesmo quando a lista exibe transações de todas as contas.
+    items.forEach(tx => { if (balanceAccountIds.has(tx.account_id)) running += getTransactionImpact(tx) })
     result.push({ date, items, balance: running })
   }
   return result.reverse()
@@ -78,6 +81,10 @@ export default function TransactionsPage() {
   const [filterCategories, setFilterCategories] = useState<Set<string>>(new Set())
   const [rootCategories, setRootCategories] = useState<Category[]>([])
   const [allCatMap, setAllCatMap] = useState<Map<string, Category>>(new Map())
+
+  // Saldo herdado do mês anterior entra no saldo por dia por padrão;
+  // desmarcar mostra apenas o acumulado dentro do mês.
+  const [includeCarry, setIncludeCarry] = useState(true)
 
   const pendingScrollRef = useRef<string | null>(null)
 
@@ -147,13 +154,26 @@ export default function TransactionsPage() {
   }
 
   const previousBalance = useMemo(() => {
-    const relevantAccs = filterAccount ? accounts.filter(a => a.id === filterAccount) : accounts
+    const relevantAccs = filterAccount
+      ? accounts.filter(a => a.id === filterAccount)
+      : accounts.filter(a => a.type !== 'credit')
+    const ids = new Set(relevantAccs.map(a => a.id))
     const initBal = relevantAccs.reduce((s, a) => s + (a.initial_balance ?? 0), 0)
     let bal = initBal
-    const relevantPrev = filterAccount ? prevTxsAll.filter(tx => tx.account_id === filterAccount) : prevTxsAll
-    relevantPrev.forEach(tx => { bal += getTransactionImpact(tx) })
+    for (const tx of prevTxsAll) {
+      if (ids.has(tx.account_id)) bal += getTransactionImpact(tx)
+    }
     return bal
   }, [filterAccount, accounts, prevTxsAll])
+
+  // Contas cujo saldo é somado no saldo do dia (cartão de crédito fica de fora
+  // quando a visão é "Todas contas").
+  const balanceAccountIds = useMemo(() => {
+    const accs = filterAccount
+      ? accounts.filter(a => a.id === filterAccount)
+      : accounts.filter(a => a.type !== 'credit')
+    return new Set(accs.map(a => a.id))
+  }, [filterAccount, accounts])
 
   const filtered = useMemo(() => {
     let result = transactions
@@ -179,7 +199,10 @@ export default function TransactionsPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [transactions, searchQuery, filterAccount, filterCategories, allCatMap])
 
-  const groups = useMemo(() => groupByDate(filtered, previousBalance), [filtered, previousBalance])
+  const groups = useMemo(
+    () => groupByDate(filtered, includeCarry ? previousBalance : 0, balanceAccountIds),
+    [filtered, previousBalance, includeCarry, balanceAccountIds]
+  )
 
   function toggleSelect(id: string) {
     setSelected(prev => {
@@ -387,6 +410,24 @@ export default function TransactionsPage() {
             ))}
           </>
         )}
+      </div>
+
+      {/* Saldo herdado do mês anterior */}
+      <div className="carry-row">
+        <label className="carry-toggle">
+          <input
+            type="checkbox"
+            checked={includeCarry}
+            onChange={e => setIncludeCarry(e.target.checked)}
+          />
+          <span>Incluir saldo do mês anterior</span>
+        </label>
+        <span
+          className="carry-amount"
+          style={{ color: previousBalance >= 0 ? 'var(--color-income)' : 'var(--color-expense)' }}
+        >
+          {formatBRL(previousBalance)}
+        </span>
       </div>
 
       {/* Content */}

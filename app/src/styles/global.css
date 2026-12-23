@@ -540,6 +540,42 @@ a:hover {
 }
 .tx-filter-pills::-webkit-scrollbar { display: none; }
 
+/* Saldo herdado do mês anterior (carry-over) */
+.carry-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 16px 8px;
+  background: var(--color-bg);
+}
+
+.carry-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.carry-toggle input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--color-primary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.carry-amount {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 /* ---------- Responsive Media Queries ---------- */
 @media (max-width: 767px) {
   .fab {
