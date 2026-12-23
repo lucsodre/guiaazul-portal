@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Guia Azul</title>
+    <meta name="robots" content="noindex" />
+    <script>
+      // Fallback de rota para GitHub Pages: o servidor é estático, então
+      // qualquer caminho do app (/app/login, /app/transactions/...) cai aqui.
+      // Guardamos o destino e mandamos para o app, que restaura a rota
+      // (ver o script em app/index.html que lê sessionStorage.redirect).
+      (function () {
+        var dest = location.pathname + location.search + location.hash;
+        try { sessionStorage.setItem('redirect', dest); } catch (e) {}
+        location.replace('/app/');
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>
